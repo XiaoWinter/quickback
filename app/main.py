@@ -26,6 +26,8 @@ from app.progress import ProgressStore
 from app.providers import CHOICES, providers
 from app.qwen_client import QwenClient
 from app.prompts import build_ielts_part_prompt, build_ielts_speaking_prompt
+from app.listen_retells import ListenRetellStore
+from app.speech_packs import pack_speech
 from app.tasks import TaskError, TaskStore
 from app.questions import (
     IELTS_PART_CATEGORY,
@@ -79,6 +81,7 @@ store = SessionStore(settings.data_dir)
 practice = PracticeStore()
 progress = ProgressStore(settings.data_dir.parent / "progress")
 tasks = TaskStore(settings.data_dir.parent / "tasks.json")
+listen_retells = ListenRetellStore(settings.data_dir.parent / "listen")
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 
 
@@ -169,6 +172,11 @@ def progress_stats_page():
 
 @app.get("/progress/run")
 def progress_run_page():
+    return _page()
+
+
+@app.get("/tasks/listen")
+def tasks_listen_shell():
     return _page()
 
 
@@ -522,9 +530,200 @@ def _closed_questions() -> list[dict]:
     return found
 
 
+_LISTEN_LABELS = {
+    "main": "修正版",
+    "simple": "简单版",
+    "native": "地道版",
+    "professional": "专业版",
+}
+_LISTEN_PASSAGE_LIMIT = 8
+
+
+def _practice_listen_passages(question_id: str) -> list[dict]:
+    found: list[dict] = []
+    for line in store.echoes_for_question(question_id):
+        session_id = str(line.get("session_id") or "")
+        index = line.get("index")
+        if not session_id or not isinstance(index, int):
+            continue
+        sources = line.get("sources") if isinstance(line.get("sources"), dict) else {}
+        for key in ("main", "native", "simple", "professional"):
+            item = sources.get(key) if isinstance(sources.get(key), dict) else None
+            if not item:
+                continue
+            en = str(item.get("en") or "").strip()
+            if not en:
+                continue
+            if key == "main":
+                create_url = f"/api/sessions/{session_id}/turns/{index}/speech"
+                audio_url = f"/api/sessions/{session_id}/speech/{index}"
+            else:
+                create_url = f"/api/sessions/{session_id}/turns/{index}/speech/{key}"
+                audio_url = f"/api/sessions/{session_id}/speech/{index}/{key}"
+            found.append(
+                {
+                    "id": f"practice:{session_id}:{index}:{key}",
+                    "label": _LISTEN_LABELS.get(key, key),
+                    "en": en,
+                    "zh": str(line.get("natural_zh") or "").strip() if key == "main" else "",
+                    "prompt_en": str(line.get("prompt_en") or "").strip(),
+                    "prompt_zh": str(line.get("prompt_zh") or "").strip(),
+                    "audio": {
+                        "kind": f"session_{key}",
+                        "session_id": session_id,
+                        "index": index,
+                        "level": "" if key == "main" else key,
+                        "has_speech": bool(item.get("has_speech")),
+                        "create_url": create_url,
+                        "audio_url": audio_url,
+                    },
+                }
+            )
+            if len(found) >= _LISTEN_PASSAGE_LIMIT:
+                return found
+    return found
+
+
+def _listen_passages(question_id: str) -> list[dict]:
+    passages = progress.listen_passages(question_id)
+    seen = {str(item.get("en") or "").strip().lower() for item in passages}
+    for item in _practice_listen_passages(question_id):
+        en = str(item.get("en") or "").strip()
+        key = en.lower()
+        if not en or key in seen:
+            continue
+        seen.add(key)
+        passages.append(item)
+        if len(passages) >= _LISTEN_PASSAGE_LIMIT:
+            break
+    out = []
+    for item in passages[:_LISTEN_PASSAGE_LIMIT]:
+        en = str(item.get("en") or "").strip()
+        packs = pack_speech(en)
+        if not packs:
+            continue
+        out.append({**item, "packs": packs, "word_count": len(en.split())})
+    return out
+
+
+def _listen_ready_questions() -> list[dict]:
+    found = []
+    for item in _closed_questions():
+        qid = item["id"]
+        if progress.has_listen_material(qid) or store.echoes_for_question(qid):
+            found.append(item)
+    return found
+
+
+def _listen_page(question_id: str) -> dict:
+    question = get_question(question_id)
+    passages = _listen_passages(question_id)
+    if not passages:
+        raise HTTPException(status_code=404, detail="这道题还没有可听的修正版或地道版。")
+    saved = listen_retells.list_for(question_id)
+    for pi, passage in enumerate(passages):
+        packs = []
+        for qi, text in enumerate(passage.get("packs") or []):
+            en = text if isinstance(text, str) else str((text or {}).get("en") or "")
+            tip = saved.get(f"{pi}:{qi}") or {}
+            packs.append(
+                {
+                    "en": en,
+                    "has_retell": bool(tip.get("has_retell")),
+                    "duration_ms": tip.get("duration_ms"),
+                    "retell_url": (
+                        f"/api/tasks/listen/{question_id}/retell/{pi}/{qi}"
+                        if tip.get("has_retell")
+                        else ""
+                    ),
+                }
+            )
+        passage["packs"] = packs
+    return {
+        "question": {
+            "id": question_id,
+            "en": question.get("en") or "",
+            "zh": question.get("zh") or "",
+            "category": question.get("category") or "",
+        },
+        "passages": passages,
+        "pack_hint": "盲跟：默认不显示英文和中文意思；听完点「跟读」录音，用整段 TTS 按比例切片，不另生成。",
+    }
+
+
 @app.get("/api/tasks/today")
 def tasks_today():
-    return tasks.today(_closed_questions())
+    return tasks.today(_closed_questions(), listen_questions=_listen_ready_questions())
+
+
+@app.get("/api/tasks/listen/{question_id}")
+def tasks_listen_page(question_id: str):
+    try:
+        get_question(question_id)
+    except QuestionError as exc:
+        raise HTTPException(status_code=404, detail="没有这道题。") from exc
+    states = store.latest_states()
+    if not (states.get(question_id) or {}).get("closed"):
+        raise HTTPException(status_code=400, detail="只有归档题目才有听力任务。")
+    return _listen_page(question_id)
+
+
+@app.post("/api/tasks/listen/{question_id}/complete")
+def tasks_listen_complete(question_id: str):
+    try:
+        get_question(question_id)
+    except QuestionError as exc:
+        raise HTTPException(status_code=404, detail="没有这道题。") from exc
+    states = store.latest_states()
+    if not (states.get(question_id) or {}).get("closed"):
+        raise HTTPException(status_code=400, detail="只有归档题目才能记入听力任务。")
+    try:
+        return tasks.complete_listen(question_id)
+    except TaskError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/tasks/listen/{question_id}/retell/{passage_index}/{pack_index}")
+async def tasks_listen_save_retell(
+    question_id: str,
+    passage_index: int,
+    pack_index: int,
+    audio: UploadFile = File(...),
+    mime_type: str | None = Form(None),
+    duration_ms: int | None = Form(None),
+):
+    try:
+        get_question(question_id)
+    except QuestionError as exc:
+        raise HTTPException(status_code=404, detail="没有这道题。") from exc
+    data = await audio.read()
+    mime = _read_retell_upload(data, normalize_mime(mime_type or audio.content_type))
+    try:
+        saved = listen_retells.save(question_id, passage_index, pack_index, data, mime, duration_ms)
+    except (NotFound, StorageError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return saved
+
+
+@app.get("/api/tasks/listen/{question_id}/retell/{passage_index}/{pack_index}")
+def tasks_listen_get_retell(question_id: str, passage_index: int, pack_index: int, request: Request):
+    try:
+        path, mime = listen_retells.path(question_id, passage_index, pack_index)
+    except NotFound as exc:
+        raise HTTPException(status_code=404, detail="还没有这段跟读。") from exc
+    except StorageError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _playable(path, mime, request)
+
+
+@app.delete("/api/tasks/listen/{question_id}/retell/{passage_index}/{pack_index}")
+def tasks_listen_delete_retell(question_id: str, passage_index: int, pack_index: int):
+    try:
+        return listen_retells.drop(question_id, passage_index, pack_index)
+    except NotFound as exc:
+        raise HTTPException(status_code=404, detail="还没有这段跟读。") from exc
+    except StorageError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/tasks/{question_id}/complete")

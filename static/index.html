@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Quickback</title>
-    <link rel="stylesheet" href="/static/app.css?v=133">
+    <link rel="stylesheet" href="/static/app.css?v=136">
 </head>
 <body>
   <div class="page">
@@ -138,6 +138,13 @@
       <section id="tasks-root"></section>
     </main>
 
+    <main id="listen" hidden>
+      <div class="memo-toolbar">
+        <button type="button" id="listen-back" class="text-btn">← 任务</button>
+      </div>
+      <section id="listen-root"></section>
+    </main>
+
     <main id="memos" hidden>
       <div class="memo-toolbar">
         <button type="button" id="memo-open-form" class="primary memo-open-form">＋ 添加</button>
@@ -211,8 +218,9 @@
   <script src="/static/progress.js?v=37"></script>
   <script src="/static/progresses.js?v=5"></script>
   <script src="/static/questions.js?v=63"></script>
-  <script src="/static/tasks.js?v=3"></script>
+  <script src="/static/tasks.js?v=4"></script>
+  <script src="/static/listen.js?v=3"></script>
   <script src="/static/memos.js?v=30"></script>
-  <script src="/static/app.js?v=86"></script>
+  <script src="/static/app.js?v=87"></script>
 </body>
 </html>

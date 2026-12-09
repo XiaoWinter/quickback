@@ -1484,9 +1484,13 @@ function pagePath(name, question, run) {
     "progress-run": "/progress/run",
     progresses: "/progresses",
     tasks: "/tasks",
+    listen: "/tasks/listen",
     memos: "/memos",
   };
   const path = paths[name] || "/practice";
+  if (name === "listen" && question) {
+    return `${path}?question=${encodeURIComponent(question)}`;
+  }
   if (name === "progress-run" && question && run) {
     let url = `${path}?question=${encodeURIComponent(question)}&run=${encodeURIComponent(run)}`;
     if (progressRunReturn === "progress") url += "&via=progress";
@@ -1517,6 +1521,7 @@ function routeFromLocation() {
   if (path === "/progresses") return { name: "progresses", question: "", run: "", from: "questions", via: "progress-stats" };
   if (path === "/memos") return { name: "memos", question: "", run: "", from: "questions", via: "progress-stats" };
   if (path === "/tasks") return { name: "tasks", question: "", run: "", from: "questions", via: "progress-stats" };
+  if (path === "/tasks/listen") return { name: "listen", question, run: "", from: "tasks", via: "progress-stats" };
   if (path === "/progress/run") return { name: "progress-run", question, run, from, via };
   if (path === "/progress/stats") return { name: "progress-stats", question, run: "", from, via: "progress-stats" };
   if (path === "/progress") return { name: "progress", question, run: "", from, via: "progress-stats" };
@@ -1562,9 +1567,11 @@ function activate(tab) {
   if (progressesEl) progressesEl.hidden = tab !== "progresses";
   const tasksEl = document.getElementById("tasks");
   if (tasksEl) tasksEl.hidden = tab !== "tasks";
+  const listenEl = document.getElementById("listen");
+  if (listenEl) listenEl.hidden = tab !== "listen";
   const progressTabs = tab === "progress" || tab === "progress-stats" || tab === "progress-run";
   const nestedInQuestions = tab === "history" || (progressTabs && progressOrigin === "questions");
-  const nestedInTasks = progressTabs && progressOrigin === "tasks";
+  const nestedInTasks = (progressTabs && progressOrigin === "tasks") || tab === "listen";
   const nestedInProgresses = progressTabs && progressOrigin === "progresses";
   const activeTab = nestedInQuestions
     ? "questions"
@@ -2337,10 +2344,24 @@ async function showTasks() {
   activate("tasks");
   window.scrollTo(0, 0);
   try {
-    await window.QuickbackTasks.show(api, showBanner, openTaskPractice);
+    await window.QuickbackTasks.show(api, showBanner, openTaskPractice, openListenTask);
   } catch (error) {
     showBanner(error.message);
   }
+}
+
+async function openListenTask(questionId) {
+  rememberRoute("listen", questionId);
+  activate("listen");
+  window.scrollTo(0, 0);
+  await window.QuickbackListen.open(questionId, api, showBanner, async () => {
+    await showTasks();
+  });
+}
+
+async function leaveListen() {
+  if (window.QuickbackSlice) window.QuickbackSlice.stop();
+  await showTasks();
 }
 
 async function finishTaskProgress(finishedId) {
@@ -2436,6 +2457,12 @@ document.getElementById("tab-progresses").addEventListener("click", (event) => {
 document.getElementById("tab-tasks").addEventListener("click", (event) => {
   if (followLink(event)) showTasks();
 });
+const listenBack = document.getElementById("listen-back");
+if (listenBack) {
+  listenBack.addEventListener("click", () => {
+    leaveListen();
+  });
+}
 document.getElementById("tab-memos").addEventListener("click", (event) => {
   if (followLink(event)) showMemos();
 });
@@ -2569,6 +2596,10 @@ async function applyRoute() {
     else if (route.name === "memos") await showMemos();
     else if (route.name === "progresses") await showProgresses();
     else if (route.name === "tasks") await showTasks();
+    else if (route.name === "listen") {
+      if (route.question) await openListenTask(route.question);
+      else await showTasks();
+    }
     else if (route.name === "progress") await openProgress(route.question, route.from);
     else if (route.name === "progress-stats") {
       setProgressOrigin(route.from || "questions");

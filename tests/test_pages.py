@@ -20,6 +20,7 @@ class PageRouteTests(unittest.TestCase):
             "/progress/run",
             "/progresses",
             "/tasks",
+            "/tasks/listen",
             "/memos",
         ):
             response = self.client.get(path)

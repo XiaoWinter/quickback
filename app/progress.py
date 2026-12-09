@@ -576,6 +576,78 @@ class ProgressStore:
                 raise NotFound("找不到这次进展。")
             return question_id
 
+    def has_listen_material(self, question_id: str) -> bool:
+        qid = str(question_id or "").strip()
+        if not _QUESTION.match(qid):
+            return False
+        with self._lock:
+            _open_run, finished = self._runs(qid)
+            for run in finished:
+                for item in run.get("answers") or []:
+                    if str(item.get("natural") or "").strip() or str(item.get("native") or "").strip():
+                        return True
+        return False
+
+    def listen_passages(self, question_id: str) -> list[dict]:
+        """Latest finished run: 修正版 / 地道版 passages for listening packs."""
+        qid = str(question_id or "").strip()
+        if not _QUESTION.match(qid):
+            return []
+        with self._lock:
+            _open_run, finished = self._runs(qid)
+            if not finished:
+                return []
+            run = finished[-1]
+            folder = self._folder(run)
+            run_id = str(run.get("id") or "")
+            found: list[dict] = []
+            for item in run.get("answers") or []:
+                if not isinstance(item, dict):
+                    continue
+                number = int(item.get("number") or 0)
+                prompt = item.get("prompt") if isinstance(item.get("prompt"), dict) else {}
+                natural = str(item.get("natural") or "").strip()
+                native = str(item.get("native") or "").strip()
+                if natural:
+                    found.append(
+                        {
+                            "id": f"progress:{run_id}:{number}:corrected",
+                            "label": "修正版",
+                            "en": natural,
+                            "zh": str(item.get("natural_zh") or "").strip(),
+                            "prompt_en": str(prompt.get("en") or "").strip(),
+                            "prompt_zh": str(prompt.get("zh") or "").strip(),
+                            "audio": {
+                                "kind": "progress_corrected",
+                                "run_id": run_id,
+                                "number": number,
+                                "has_speech": self._has_corrected(folder, item),
+                                "create_url": f"/api/progress/{run_id}/speech/{number}",
+                                "audio_url": f"/api/progress/{run_id}/speech/{number}",
+                            },
+                        }
+                    )
+                if native:
+                    found.append(
+                        {
+                            "id": f"progress:{run_id}:{number}:native",
+                            "label": "地道版",
+                            "en": native,
+                            "zh": str(item.get("native_zh") or "").strip(),
+                            "prompt_en": str(prompt.get("en") or "").strip(),
+                            "prompt_zh": str(prompt.get("zh") or "").strip(),
+                            "audio": {
+                                "kind": "progress_native",
+                                "run_id": run_id,
+                                "number": number,
+                                "has_speech": self._has_native(folder, item),
+                                "create_url": f"/api/progress/{run_id}/native/{number}",
+                                "audio_url": f"/api/progress/{run_id}/native/{number}",
+                            },
+                        }
+                    )
+            return found
+
     def corrected_text(self, run_id: str, number: int) -> str:
         with self._lock:
             run = self._locate(run_id)

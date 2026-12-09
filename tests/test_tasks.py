@@ -3,7 +3,15 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from app.tasks import PASS_AVERAGE, TaskError, TaskStore, grade_from_average, meets_pass_average, next_schedule
+from app.tasks import (
+    LISTEN_MAX,
+    PASS_AVERAGE,
+    TaskError,
+    TaskStore,
+    grade_from_average,
+    meets_pass_average,
+    next_schedule,
+)
 
 
 class TaskScheduleTests(unittest.TestCase):
@@ -92,3 +100,27 @@ class TaskScheduleTests(unittest.TestCase):
         updated = next_schedule(card, "good", now=now)
         self.assertEqual(updated["interval_days"], 1.0)
         self.assertGreater(updated["due_at"], now.isoformat())
+
+    def test_listen_plan_and_complete(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = TaskStore(Path(tmp) / "tasks.json")
+            now = datetime(2026, 11, 20, 12, 0, tzinfo=timezone.utc)
+            closed = [
+                {"id": "q1", "en": "One?", "zh": "一？", "category": ""},
+                {"id": "q2", "en": "Two?", "zh": "二？", "category": ""},
+                {"id": "q3", "en": "Three?", "zh": "三？", "category": ""},
+                {"id": "q4", "en": "Four?", "zh": "四？", "category": ""},
+            ]
+            listen = closed[:4]
+            first = store.today(closed, listen_questions=listen, now=now)
+            self.assertLessEqual(len(first["listen_items"]), LISTEN_MAX)
+            self.assertGreaterEqual(len(first["listen_items"]), 1)
+            qid = first["listen_items"][0]["id"]
+            done = store.complete_listen(qid, now=now)
+            self.assertEqual(done["question_id"], qid)
+            second = store.today(closed, listen_questions=listen, now=now + timedelta(hours=1))
+            marked = next(item for item in second["listen_items"] if item["id"] == qid)
+            self.assertTrue(marked["done"])
+            self.assertEqual(second["listen_done_count"], 1)
+            again = store.complete_listen(qid, now=now)
+            self.assertTrue(again.get("already_done"))
