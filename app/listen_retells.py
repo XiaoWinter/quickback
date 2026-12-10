@@ -42,6 +42,101 @@ class ListenRetellStore:
                 }
             return found
 
+    def cuts_for(self, question_id: str) -> dict[str, dict]:
+        qid = str(question_id or "").strip()
+        if not _QUESTION.match(qid):
+            return {}
+        with self._lock:
+            data = self._read(qid)
+            found: dict[str, dict] = {}
+            for key, item in (data.get("cuts") or {}).items():
+                if not isinstance(item, dict):
+                    continue
+                start_ms = self._as_cut_ms(item.get("start_ms"))
+                end_ms = self._as_cut_ms(item.get("end_ms"))
+                if start_ms is None and end_ms is None:
+                    continue
+                entry: dict = {}
+                if start_ms is not None:
+                    entry["start_ms"] = start_ms
+                if end_ms is not None:
+                    entry["end_ms"] = end_ms
+                found[str(key)] = entry
+            return found
+
+    def set_cut(
+        self,
+        question_id: str,
+        passage_index: int,
+        pack_index: int,
+        *,
+        start_ms: int | None = None,
+        end_ms: int | None = None,
+        clear: bool = False,
+        has_start: bool = False,
+        has_end: bool = False,
+    ) -> dict:
+        qid, pi, qi = self._ids(question_id, passage_index, pack_index)
+        key = self._key(pi, qi)
+        with self._lock:
+            meta = self._read(qid)
+            cuts = meta.setdefault("cuts", {})
+            if not isinstance(cuts, dict):
+                cuts = {}
+                meta["cuts"] = cuts
+            if clear:
+                cuts.pop(key, None)
+                self._write(qid, meta)
+                return {
+                    "question_id": qid,
+                    "passage_index": pi,
+                    "pack_index": qi,
+                    "start_ms": None,
+                    "end_ms": None,
+                }
+            old = cuts.get(key) if isinstance(cuts.get(key), dict) else {}
+            next_start = self._as_cut_ms(old.get("start_ms"))
+            next_end = self._as_cut_ms(old.get("end_ms"))
+            if has_start:
+                next_start = self._as_cut_ms(start_ms)
+                if start_ms is not None and next_start is None:
+                    raise StorageError("起始时间无效。")
+            if has_end:
+                next_end = self._as_cut_ms(end_ms)
+                if end_ms is not None and next_end is None:
+                    raise StorageError("结束时间无效。")
+            if next_start is not None and next_end is not None and next_end < next_start:
+                raise StorageError("结束时间不能早于起始时间。")
+            if next_start is None and next_end is None:
+                cuts.pop(key, None)
+            else:
+                entry: dict = {"updated_at": now_iso()}
+                if next_start is not None:
+                    entry["start_ms"] = next_start
+                if next_end is not None:
+                    entry["end_ms"] = next_end
+                cuts[key] = entry
+            self._write(qid, meta)
+            return {
+                "question_id": qid,
+                "passage_index": pi,
+                "pack_index": qi,
+                "start_ms": next_start,
+                "end_ms": next_end,
+            }
+
+    @staticmethod
+    def _as_cut_ms(value) -> int | None:
+        if value is None or isinstance(value, bool):
+            return None
+        try:
+            ms = int(value)
+        except (TypeError, ValueError):
+            return None
+        if ms < 0 or ms > 3_600_000:
+            return None
+        return ms
+
     def save(
         self,
         question_id: str,
@@ -154,11 +249,15 @@ class ListenRetellStore:
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
-            return {"items": {}}
+            return {"items": {}, "cuts": {}}
         if not isinstance(raw, dict):
-            return {"items": {}}
+            return {"items": {}, "cuts": {}}
         items = raw.get("items")
-        return {"items": items if isinstance(items, dict) else {}}
+        cuts = raw.get("cuts")
+        return {
+            "items": items if isinstance(items, dict) else {},
+            "cuts": cuts if isinstance(cuts, dict) else {},
+        }
 
     def _write(self, question_id: str, data: dict) -> None:
         folder = self._folder(question_id)

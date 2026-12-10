@@ -868,6 +868,47 @@ h1 {
   font-size: 0.8rem;
 }
 
+.listen-timing {
+  display: grid;
+  gap: 0.3rem;
+  margin: 0.35rem 0 0.15rem;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.listen-timing-field {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.45rem;
+}
+
+.listen-timing-label {
+  min-width: 2rem;
+  font-weight: 600;
+}
+
+.listen-timing-value {
+  min-width: 3.8rem;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.listen-timing-value.is-manual {
+  color: var(--en);
+  font-weight: 600;
+}
+
+.listen-cut-btn {
+  min-width: 1.6rem;
+  padding-inline: 0.35rem;
+  font-weight: 700;
+}
+
+.listen-timing-reset {
+  justify-self: start;
+}
+
 .listen-hear.is-heard { color: var(--en); }
 
 .listen-echo.is-recording { color: var(--accent); font-weight: 700; }

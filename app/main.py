@@ -621,16 +621,20 @@ def _listen_page(question_id: str) -> dict:
     if not passages:
         raise HTTPException(status_code=404, detail="这道题还没有可听的修正版或地道版。")
     saved = listen_retells.list_for(question_id)
+    cuts = listen_retells.cuts_for(question_id)
     for pi, passage in enumerate(passages):
         packs = []
         for qi, text in enumerate(passage.get("packs") or []):
             en = text if isinstance(text, str) else str((text or {}).get("en") or "")
             tip = saved.get(f"{pi}:{qi}") or {}
+            cut = cuts.get(f"{pi}:{qi}") or {}
             packs.append(
                 {
                     "en": en,
                     "has_retell": bool(tip.get("has_retell")),
                     "duration_ms": tip.get("duration_ms"),
+                    "start_ms": cut.get("start_ms"),
+                    "end_ms": cut.get("end_ms"),
                     "retell_url": (
                         f"/api/tasks/listen/{question_id}/retell/{pi}/{qi}"
                         if tip.get("has_retell")
@@ -647,7 +651,7 @@ def _listen_page(question_id: str) -> dict:
             "category": question.get("category") or "",
         },
         "passages": passages,
-        "pack_hint": "盲跟：默认不显示英文和中文意思；听完点「跟读」录音，用整段 TTS 按比例切片，不另生成。",
+        "pack_hint": "盲跟：默认不显示英文和中文意思；听完点「跟读」录音，用已有整段 TTS 按比例切片，可手动调起始时间，不另生成。",
     }
 
 
@@ -722,6 +726,43 @@ def tasks_listen_delete_retell(question_id: str, passage_index: int, pack_index:
         return listen_retells.drop(question_id, passage_index, pack_index)
     except NotFound as exc:
         raise HTTPException(status_code=404, detail="还没有这段跟读。") from exc
+    except StorageError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.put("/api/tasks/listen/{question_id}/cut/{passage_index}/{pack_index}")
+async def tasks_listen_set_cut(
+    question_id: str,
+    passage_index: int,
+    pack_index: int,
+    request: Request,
+):
+    try:
+        get_question(question_id)
+    except QuestionError as exc:
+        raise HTTPException(status_code=404, detail="没有这道题。") from exc
+    try:
+        payload = await request.json()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="请求格式不对。") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="请求格式不对。")
+    clear = bool(payload.get("clear") or payload.get("reset"))
+    has_start = "start_ms" in payload
+    has_end = "end_ms" in payload
+    if not clear and not has_start and not has_end:
+        raise HTTPException(status_code=400, detail="缺少 start_ms 或 end_ms。")
+    try:
+        return listen_retells.set_cut(
+            question_id,
+            passage_index,
+            pack_index,
+            start_ms=payload.get("start_ms"),
+            end_ms=payload.get("end_ms"),
+            clear=clear,
+            has_start=has_start,
+            has_end=has_end,
+        )
     except StorageError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

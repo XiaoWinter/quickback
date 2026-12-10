@@ -981,7 +981,15 @@ const slicePlayer = {
     if (this.button) this.button.classList.remove("is-playing");
     this.button = null;
   },
-  play(button, src, ratios) {
+  _ensure() {
+    if (this.audio) return;
+    this.audio = new Audio();
+    this.audio.preload = "auto";
+    this.audio.addEventListener("timeupdate", () => {
+      if (this.audio.currentTime >= this.stopAt) this.stop();
+    });
+  },
+  _run(button, src, pick) {
     if (this.button === button && this.audio && !this.audio.paused) {
       this.stop();
       return;
@@ -989,13 +997,7 @@ const slicePlayer = {
     this.stop();
     chunkRetell.stop();
     document.querySelectorAll(".player audio").forEach((other) => other.pause());
-    if (!this.audio) {
-      this.audio = new Audio();
-      this.audio.preload = "auto";
-      this.audio.addEventListener("timeupdate", () => {
-        if (this.audio.currentTime >= this.stopAt) this.stop();
-      });
-    }
+    this._ensure();
     const same = this.audio.getAttribute("src") === src;
     this.stopAt = Infinity;
     this.button = button;
@@ -1003,9 +1005,10 @@ const slicePlayer = {
     const begin = () => {
       const duration = this.audio.duration;
       if (!Number.isFinite(duration) || duration <= 0) return;
-      const start = Math.max(0, duration * ratios.start - 0.05);
-      this.stopAt = Math.min(duration, Math.max(start + 0.28, duration * ratios.end + 0.08));
-      this.audio.currentTime = start;
+      const range = pick(duration);
+      if (!range) return;
+      this.stopAt = range.end;
+      this.audio.currentTime = range.start;
       this.audio.play().catch(() => this.stop());
     };
     if (!same) {
@@ -1013,6 +1016,47 @@ const slicePlayer = {
       this.audio.addEventListener("loadedmetadata", begin, { once: true });
     } else if (this.audio.readyState >= 1) begin();
     else this.audio.addEventListener("loadedmetadata", begin, { once: true });
+  },
+  playRange(button, src, startSec, endSec) {
+    this._run(button, src, (duration) => {
+      const start = Math.max(0, Math.min(duration, Number(startSec) || 0));
+      const end = Math.max(start + 0.28, Math.min(duration, Number(endSec) || duration));
+      return { start, end };
+    });
+  },
+  play(button, src, ratios) {
+    this._run(button, src, (duration) => {
+      const start = Math.max(0, duration * ratios.start - 0.05);
+      const end = Math.min(duration, Math.max(start + 0.28, duration * ratios.end + 0.08));
+      return { start, end };
+    });
+  },
+  duration(src) {
+    return new Promise((resolve) => {
+      if (!src) {
+        resolve(0);
+        return;
+      }
+      this._ensure();
+      if (this.audio.getAttribute("src") === src) {
+        const live = this.audio.duration;
+        if (Number.isFinite(live) && live > 0) {
+          resolve(live);
+          return;
+        }
+      }
+      const probe = new Audio();
+      probe.preload = "metadata";
+      const done = () => {
+        const live = probe.duration;
+        resolve(Number.isFinite(live) && live > 0 ? live : 0);
+        probe.removeAttribute("src");
+        probe.load();
+      };
+      probe.addEventListener("loadedmetadata", done, { once: true });
+      probe.addEventListener("error", () => resolve(0), { once: true });
+      probe.src = src;
+    });
   },
 };
 slicePlayer.ratios = sliceRatios;

@@ -14,6 +14,11 @@
   let startedAt = 0;
   let mimeType = "";
   let uploading = false;
+  let durationBySrc = {};
+  let savingCut = "";
+  let cutTimers = {};
+  const STEP_MS = 200;
+  const CUT_SAVE_MS = 280;
 
   function line(className, text) {
     const p = document.createElement("p");
@@ -44,6 +49,50 @@
 
   function packKey(passageIndex, packIndex) {
     return `${passageIndex}:${packIndex}`;
+  }
+
+  function clockMs(ms) {
+    const total = Math.max(0, Number(ms) || 0) / 1000;
+    const whole = Math.floor(total);
+    const tenths = Math.round((total - whole) * 10);
+    const minutes = Math.floor(whole / 60);
+    const seconds = whole % 60;
+    return `${minutes}:${String(seconds).padStart(2, "0")}.${tenths}`;
+  }
+
+  function autoRange(passage, text, durationSec) {
+    const ratios = sliceRatios(passage.en || "", text);
+    if (!ratios || !durationSec || durationSec <= 0) return null;
+    const start = Math.max(0, durationSec * ratios.start - 0.05);
+    const end = Math.min(durationSec, Math.max(start + 0.28, durationSec * ratios.end + 0.08));
+    return { start, end };
+  }
+
+  function packHasManualCut(pack) {
+    return pack && (pack.start_ms != null || pack.end_ms != null);
+  }
+
+  function effectiveRangeMs(pack, passage, text, durationSec) {
+    const auto = autoRange(passage, text, durationSec);
+    if (!auto) return null;
+    const maxMs = Math.round(durationSec * 1000);
+    let startMs =
+      pack && pack.start_ms != null && Number.isFinite(Number(pack.start_ms))
+        ? Math.round(Number(pack.start_ms))
+        : Math.round(auto.start * 1000);
+    let endMs =
+      pack && pack.end_ms != null && Number.isFinite(Number(pack.end_ms))
+        ? Math.round(Number(pack.end_ms))
+        : Math.round(auto.end * 1000);
+    startMs = Math.max(0, Math.min(maxMs, startMs));
+    endMs = Math.max(startMs + 280, Math.min(maxMs, endMs));
+    return { startMs, endMs };
+  }
+
+  function playWindow(pack, passage, text, durationSec) {
+    const range = effectiveRangeMs(pack, passage, text, durationSec);
+    if (!range) return null;
+    return { start: range.startMs / 1000, end: range.endMs / 1000 };
   }
 
   function allHeard() {
@@ -96,26 +145,42 @@
     return audio.audio_url;
   }
 
-  async function playPack(button, passage, passageIndex, packIndex, text) {
+  async function audioDuration(src) {
+    if (!src) return 0;
+    if (durationBySrc[src] > 0) return durationBySrc[src];
+    if (!window.QuickbackSlice || !window.QuickbackSlice.duration) return 0;
+    const seconds = await window.QuickbackSlice.duration(src);
+    if (seconds > 0) durationBySrc[src] = seconds;
+    return seconds || 0;
+  }
+
+  async function preparePassage(passage) {
+    const src = await ensureAudio(passage);
+    const seconds = await audioDuration(src);
+    passage._duration = seconds;
+    passage._src = src;
+    return { src, seconds };
+  }
+
+  async function playPack(button, passage, passageIndex, packIndex, pack) {
+    const text = packText(pack);
     const key = packKey(passageIndex, packIndex);
     if (busyKey === key || recording || uploading) return;
-    const ratios = sliceRatios(passage.en || "", text);
-    if (!ratios) {
-      if (report) report("切不出这一段的发音位置。");
-      return;
-    }
     busyKey = key;
     button.disabled = true;
     button.textContent = "准备中…";
     try {
-      const src = await ensureAudio(passage);
+      const { src, seconds } = await preparePassage(passage);
+      const span = playWindow(pack, passage, text, seconds);
+      if (!span) throw new Error("切不出这一段的发音位置。");
       button.disabled = false;
       button.textContent = "再听";
       if (window.QuickbackSlice) {
-        window.QuickbackSlice.play(button, src, ratios);
+        window.QuickbackSlice.playRange(button, src, span.start, span.end);
       }
       heard.add(key);
       button.classList.add("is-heard");
+      renderTiming(button.closest(".listen-pack"), passageIndex, packIndex, pack, passage);
       renderFooter();
       if (report) report("");
     } catch (error) {
@@ -125,6 +190,183 @@
     } finally {
       busyKey = "";
     }
+  }
+
+  function paintTimingValues(row, pack, passage) {
+    if (!row) return;
+    const text = packText(pack);
+    const range = effectiveRangeMs(pack, passage, text, passage._duration || 0);
+    const startEl = row.querySelector("[data-cut-value='start_ms']");
+    const endEl = row.querySelector("[data-cut-value='end_ms']");
+    if (startEl) {
+      startEl.textContent = range ? clockMs(range.startMs) : "—:—.-";
+      startEl.classList.toggle("is-manual", pack.start_ms != null);
+    }
+    if (endEl) {
+      endEl.textContent = range ? clockMs(range.endMs) : "—:—.-";
+      endEl.classList.toggle("is-manual", pack.end_ms != null);
+    }
+    const reset = row.querySelector("[data-cut-reset]");
+    if (reset) reset.hidden = !packHasManualCut(pack);
+  }
+
+  function queueCutSave(pi, qi) {
+    const key = packKey(pi, qi);
+    if (cutTimers[key]) clearTimeout(cutTimers[key]);
+    cutTimers[key] = setTimeout(() => {
+      delete cutTimers[key];
+      flushCutSave(pi, qi);
+    }, CUT_SAVE_MS);
+  }
+
+  async function flushCutSave(pi, qi, clear) {
+    if (!page || !page.question) return;
+    const passage = (page.passages || [])[pi];
+    const pack = passage && (passage.packs || [])[qi];
+    if (!passage || !pack) return;
+    const key = packKey(pi, qi);
+    if (cutTimers[key]) {
+      clearTimeout(cutTimers[key]);
+      delete cutTimers[key];
+    }
+    savingCut = key;
+    try {
+      const body = clear
+        ? { clear: true }
+        : { start_ms: pack.start_ms, end_ms: pack.end_ms };
+      const saved = await api(
+        `/api/tasks/listen/${encodeURIComponent(page.question.id)}/cut/${pi}/${qi}`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        },
+      );
+      pack.start_ms = saved.start_ms;
+      pack.end_ms = saved.end_ms;
+      const row = root && root.querySelector(`[data-pack-key="${key}"]`);
+      paintTimingValues(row, pack, passage);
+      if (report) report("");
+    } catch (error) {
+      if (report) report(error.message);
+    } finally {
+      if (savingCut === key) savingCut = "";
+    }
+  }
+
+  async function nudgeCut(pi, qi, field, deltaMs) {
+    if (!page || !page.question || recording || uploading) return;
+    const passage = (page.passages || [])[pi];
+    const pack = passage && (passage.packs || [])[qi];
+    if (!passage || !pack) return;
+    try {
+      if (!(passage._duration > 0)) await preparePassage(passage);
+      const seconds = passage._duration || 0;
+      const range = effectiveRangeMs(pack, passage, packText(pack), seconds);
+      if (!range) throw new Error("还读不到这段录音时长。");
+      const maxMs = Math.round(seconds * 1000);
+      let startMs = range.startMs;
+      let endMs = range.endMs;
+      if (field === "end_ms") {
+        endMs = Math.max(startMs + 280, Math.min(maxMs, endMs + deltaMs));
+      } else {
+        startMs = Math.max(0, Math.min(endMs - 280, startMs + deltaMs));
+      }
+      pack.start_ms = startMs;
+      pack.end_ms = endMs;
+      const row = root && root.querySelector(`[data-pack-key="${packKey(pi, qi)}"]`);
+      paintTimingValues(row, pack, passage);
+      queueCutSave(pi, qi);
+      if (report) report("");
+    } catch (error) {
+      if (report) report(error.message);
+    }
+  }
+
+  function timeField(box, { labelText, field, valueMs, manual, locked, pi, qi }) {
+    const wrap = document.createElement("div");
+    wrap.className = "listen-timing-field";
+
+    const label = document.createElement("span");
+    label.className = "listen-timing-label";
+    label.textContent = labelText;
+
+    const minus = document.createElement("button");
+    minus.type = "button";
+    minus.className = "text-btn listen-cut-btn";
+    minus.textContent = "−";
+    minus.title = "−0.2 秒";
+    minus.disabled = locked;
+    minus.addEventListener("click", () => nudgeCut(pi, qi, field, -STEP_MS));
+
+    const value = document.createElement("span");
+    value.className = "listen-timing-value" + (manual ? " is-manual" : "");
+    value.dataset.cutValue = field;
+    value.textContent = valueMs == null ? "—:—.-" : clockMs(valueMs);
+
+    const plus = document.createElement("button");
+    plus.type = "button";
+    plus.className = "text-btn listen-cut-btn";
+    plus.textContent = "+";
+    plus.title = "+0.2 秒";
+    plus.disabled = locked;
+    plus.addEventListener("click", () => nudgeCut(pi, qi, field, STEP_MS));
+
+    wrap.append(label, minus, value, plus);
+    box.appendChild(wrap);
+  }
+
+  function renderTiming(row, pi, qi, pack, passage) {
+    if (!row) return;
+    let box = row.querySelector("[data-listen-timing]");
+    if (!box) {
+      box = document.createElement("div");
+      box.dataset.listenTiming = "1";
+      box.className = "listen-timing";
+      const body = row.querySelector("[data-listen-body]");
+      if (body) row.insertBefore(box, body.nextSibling);
+      else row.appendChild(box);
+    }
+
+    box.replaceChildren();
+    const text = packText(pack);
+    const seconds = passage._duration || 0;
+    const range = effectiveRangeMs(pack, passage, text, seconds);
+    const locked = Boolean(recording) || uploading;
+
+    timeField(box, {
+      labelText: "起始",
+      field: "start_ms",
+      valueMs: range ? range.startMs : null,
+      manual: pack.start_ms != null,
+      locked,
+      pi,
+      qi,
+    });
+    timeField(box, {
+      labelText: "结束",
+      field: "end_ms",
+      valueMs: range ? range.endMs : null,
+      manual: pack.end_ms != null,
+      locked,
+      pi,
+      qi,
+    });
+
+    const reset = document.createElement("button");
+    reset.type = "button";
+    reset.className = "text-btn listen-timing-reset";
+    reset.dataset.cutReset = "1";
+    reset.textContent = "恢复自动";
+    reset.hidden = !packHasManualCut(pack);
+    reset.disabled = locked;
+    reset.addEventListener("click", () => {
+      pack.start_ms = null;
+      pack.end_ms = null;
+      paintTimingValues(row, pack, passage);
+      flushCutSave(pi, qi, true);
+    });
+    box.appendChild(reset);
   }
 
   function stopRecording() {
@@ -321,6 +563,7 @@
         const text = packText(pack);
         const row = document.createElement("div");
         row.className = "listen-pack";
+        row.dataset.packKey = key;
         const top = document.createElement("div");
         top.className = "listen-pack-head";
         const mark = document.createElement("span");
@@ -332,6 +575,7 @@
         top.append(mark, words);
         row.appendChild(top);
         renderPackBody(row, pi, qi, pack);
+        renderTiming(row, pi, qi, pack, passage);
 
         const actions = document.createElement("div");
         actions.className = "echo-actions";
@@ -340,7 +584,7 @@
         hear.className = "text-btn listen-hear" + (heard.has(key) ? " is-heard" : "");
         hear.disabled = Boolean(recording) || uploading;
         hear.textContent = heard.has(key) ? "再听" : "听这段";
-        hear.addEventListener("click", () => playPack(hear, passage, pi, qi, text));
+        hear.addEventListener("click", () => playPack(hear, passage, pi, qi, pack));
 
         const echo = document.createElement("button");
         echo.type = "button";
@@ -427,11 +671,27 @@
       heard = new Set();
       revealed = new Set();
       busyKey = "";
+      savingCut = "";
+      Object.keys(cutTimers).forEach((key) => clearTimeout(cutTimers[key]));
+      cutTimers = {};
       recording = null;
       uploading = false;
+      durationBySrc = {};
       render();
       page = await api(`/api/tasks/listen/${encodeURIComponent(questionId)}`);
       render();
+      (page.passages || []).forEach((passage, pi) => {
+        const audio = passage.audio || {};
+        if (!audio.has_speech || !audio.audio_url) return;
+        preparePassage(passage)
+          .then(() => {
+            (passage.packs || []).forEach((pack, qi) => {
+              const row = root && root.querySelector(`[data-pack-key="${packKey(pi, qi)}"]`);
+              renderTiming(row, pi, qi, pack, passage);
+            });
+          })
+          .catch(() => {});
+      });
     },
   };
 })();

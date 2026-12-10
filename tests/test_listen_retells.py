@@ -28,6 +28,23 @@ class ListenRetellStoreTests(unittest.TestCase):
             with self.assertRaises(StorageError):
                 store.save("Bad Id", 0, 0, b"x" * 500, "audio/webm", 1000)
 
+    def test_set_and_clear_cut(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = ListenRetellStore(Path(tmp))
+            saved = store.set_cut("demo-question", 0, 2, start_ms=1500, has_start=True)
+            self.assertEqual(saved["start_ms"], 1500)
+            self.assertIsNone(saved["end_ms"])
+            updated = store.set_cut("demo-question", 0, 2, end_ms=4200, has_end=True)
+            self.assertEqual(updated["start_ms"], 1500)
+            self.assertEqual(updated["end_ms"], 4200)
+            listed = store.cuts_for("demo-question")["0:2"]
+            self.assertEqual(listed["start_ms"], 1500)
+            self.assertEqual(listed["end_ms"], 4200)
+            cleared = store.set_cut("demo-question", 0, 2, clear=True)
+            self.assertIsNone(cleared["start_ms"])
+            self.assertIsNone(cleared["end_ms"])
+            self.assertEqual(store.cuts_for("demo-question"), {})
+
 
 if __name__ == "__main__":
     unittest.main()
